@@ -305,7 +305,14 @@ func (s *configService) validateAndEncryptConfig(
 	if err != nil {
 		return nil, err
 	}
-	config.Encrypt()
+	// A failure here (e.g. ENCRYPTION_KEY not exactly 32 bytes) previously went
+	// unnoticed and persisted an empty credential field, which then failed
+	// validation on the next read. Fail loudly instead of storing junk.
+	if err := config.Encrypt(); err != nil {
+		return nil, fileError.ErrEncryptionFailed.WithMessagef(
+			"failed to encrypt config: %v", err,
+		)
+	}
 
 	return config.ToMap(), nil
 }

@@ -132,7 +132,9 @@ Open a terminal on your laptop and run each line. **Copy the output into a passw
 
 ```bash
 # 1. Encryption key (protects courier/payment keys stored in DB)
-openssl rand -hex 32
+#    MUST be exactly 32 characters: helper.Encrypt uses []byte(key), so a
+#    64-char "openssl rand -hex 32" value is rejected as an invalid AES-256 key.
+openssl rand -hex 16
 
 # 2. Login token signing key (JWT)
 openssl rand -hex 32
