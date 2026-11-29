@@ -66,7 +66,7 @@ Money in responses is `common/model.Money`. Clients never send a money amount. C
 { "amount": 499, "amountCents": 49900, "formatted": "₹499.00" }
 ```
 
-Times are RFC3339 UTC. Ids are numbers. Names are camelCase.
+Times are RFC3339 UTC. Ids are numbers. Names are camelCase. Human-readable display numbers (`shipmentNumber`, `orderNumber`) are strings and never replace the ids.
 
 `Idempotency-Key` header, optional, on `POST /shipments` and `POST /shipments/:id/book`. Same key and same seller returns the existing shipment with the original success status. It does not create a second row. Keys are scoped per endpoint: the same string on `POST /shipments` and `POST /shipments/:id/book` are independent. Re-clicking book on a 502'd draft resumes the same shipment; success is never emitted twice.
 
@@ -81,7 +81,9 @@ Used by get, list, plan, book, cancel, and return. List rows carry `items` (tiny
 ```json
 {
   "id": 90,
+  "shipmentNumber": "SHP1000001",
   "orderId": 15,
+  "orderNumber": "ORD1000012",
   "sellerId": 4,
   "status": "draft",
   "providerCode": null,
@@ -89,7 +91,33 @@ Used by get, list, plan, book, cancel, and return. List rows carry `items` (tiny
   "courierName": null,
   "serviceCode": null,
   "pickupLocationId": 8,
+  "pickupLocation": {
+    "id": 8,
+    "name": "Main Warehouse",
+    "type": "WAREHOUSE",
+    "isActive": true,
+    "address": {
+      "id": 10,
+      "type": "WAREHOUSE",
+      "address": "1 Market St",
+      "landmark": "",
+      "city": "San Francisco",
+      "state": "CA",
+      "zipCode": "95112",
+      "countryId": 1
+    }
+  },
   "deliveryAddressId": 22,
+  "deliveryAddress": {
+    "id": 22,
+    "type": "shipping",
+    "address": "9 Elm St",
+    "landmark": "Blue gate",
+    "city": "San Jose",
+    "state": "CA",
+    "zipCode": "95112",
+    "countryId": 1
+  },
   "weightGrams": 650,
   "lengthCm": 20,
   "breadthCm": 15,
@@ -106,7 +134,31 @@ Used by get, list, plan, book, cancel, and return. List rows carry `items` (tiny
   "bookRequestedAt": null,
   "bookAttempts": 0,
   "items": [
-    { "orderItemId": 101, "quantity": 1 }
+    {
+      "orderItemId": 101,
+      "productId": 7,
+      "variantId": 9,
+      "productName": "Cotton T-Shirt",
+      "variantName": "Blue / M",
+      "sku": "TS-BLU-M",
+      "image": { "fileId": "01J...", "url": "https://.../ts-blue-m.jpg" },
+      "quantity": 1,
+      "unitPrice": { "amount": 499, "amountCents": 49900, "formatted": "₹499.00" },
+      "lineTotal": { "amount": 499, "amountCents": 49900, "formatted": "₹499.00" }
+    }
+  ],
+  "createdAt": "2026-10-01T06:00:00Z",
+  "updatedAt": "2026-10-01T06:00:00Z"
+}
+```
+
+`shipmentNumber` and `orderNumber` are seller-scoped display numbers (`SHP<sellerId><6-digit seq>` / `ORD<sellerId><6-digit seq>`). They are **display only**: `id` and `orderId` remain the keys for every route and for provider calls. `provider_order_id` sent to the courier is the shipment `id`, never a display number — per-seller sequences collide across sellers at the provider.
+
+`deliveryAddress` is the order's shipping snapshot. `pickupLocation` is the warehouse the box ships from. Both are resolved at read time; a deleted warehouse or an unresolvable order leaves the field absent rather than failing the read.
+
+`items[]` mirrors the immutable `order_item` snapshot (name, SKU, variant name, ids, prices) so a renamed or deleted product never rewrites history. `image` presigns the snapshot file reference for the page in one batched call; when it cannot resolve, the stripped snapshot path is used, and if neither exists the field is absent.
+
+Never returned: credentials, `providerConfigId`, raw provider payloads, or phone. Country is an id (`countryId`); look it up from the geo API. Customer track omits `sellerId`, `bookRequestedAt`, `bookAttempts`, `pickupLocationId`, and `pickupLocation` (the warehouse is seller-side information), and keeps `deliveryAddress` and `items`.
   ],
   "createdAt": "2026-10-01T06:00:00Z",
   "updatedAt": "2026-10-01T06:00:00Z"

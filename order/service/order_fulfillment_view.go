@@ -43,6 +43,7 @@ func (h *OrderFulfillmentHooksImpl) GetOrderForFulfillment(
 	view := &fulfillmentmodel.FulfillmentOrderView{
 		OrderID:         order.ID,
 		UserID:          order.UserID,
+		OrderNumber:     order.OrderNumber,
 		FulfillmentType: string(order.FulfillmentType),
 		Status:          string(order.Status),
 	}
@@ -57,21 +58,34 @@ func (h *OrderFulfillmentHooksImpl) GetOrderForFulfillment(
 		}
 		view.Items = append(view.Items, fulfillmentmodel.FulfillmentOrderItemView{
 			OrderItemID:    item.ID,
+			ProductID:      item.ProductID,
 			VariantID:      item.VariantID,
-			Quantity:       item.Quantity,
 			ProductName:    item.ProductName,
+			VariantName:    item.VariantName,
 			SKU:            sku,
+			ImageFileID:    item.ImageFileID,
+			ImageURL:       item.ImageURL,
+			Quantity:       item.Quantity,
 			UnitPriceCents: item.UnitPriceCents,
+			LineTotalCents: item.LineTotalCents,
+			Attributes:     item.Attributes,
 		})
 	}
 
 	if addr := shippingAddress(order.Addresses); addr != nil {
-		view.DeliveryAddressID = addr.ID
-		view.DeliveryAddressUpdatedAt = addr.UpdatedAt
-		view.DeliveryPincode = addr.ZipCode
-		view.DeliveryStreet = addr.Address
-		view.DeliveryCity = addr.City
-		view.DeliveryState = addr.State
+		view.DeliveryAddress = &fulfillmentmodel.FulfillmentAddressView{
+			ID:        addr.ID,
+			Type:      string(addr.Type),
+			Address:   addr.Address,
+			Landmark:  addr.Landmark,
+			City:      addr.City,
+			State:     addr.State,
+			ZipCode:   addr.ZipCode,
+			CountryID: addr.CountryID,
+			Latitude:  addr.Latitude,
+			Longitude: addr.Longitude,
+			UpdatedAt: addr.UpdatedAt,
+		}
 	}
 
 	// Recipient identity for courier payloads (name + phone from profile).

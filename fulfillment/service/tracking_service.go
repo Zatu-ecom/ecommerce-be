@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"ecommerce-be/common/cachekit"
+	"ecommerce-be/common/filegateway"
 	"ecommerce-be/fulfillment/entity"
 	fulfillmenterrors "ecommerce-be/fulfillment/error"
 	fulfillmentfactory "ecommerce-be/fulfillment/factory"
@@ -33,9 +34,12 @@ type TrackingServiceImpl struct {
 	ndrRepo      repository.NDRRepository
 	webhookRepo  repository.WebhookLogRepository
 	orderHooks   FulfillmentOrderHooks
+	inventory    FulfillmentInventoryHooks
 	couriers     *fulfillmentfactory.CourierPartnerFactory
 	applier      *NormalizedApplier
 	flight       *cachekit.Flight
+	// fileGateway presigns snapshot image references. Nil disables enrichment.
+	fileGateway filegateway.FileDisplayGateway
 }
 
 // NewTrackingService builds the tracking service.
@@ -45,6 +49,7 @@ func NewTrackingService(
 	ndrRepo repository.NDRRepository,
 	webhookRepo repository.WebhookLogRepository,
 	orderHooks FulfillmentOrderHooks,
+	inventory FulfillmentInventoryHooks,
 	couriers *fulfillmentfactory.CourierPartnerFactory,
 	applier *NormalizedApplier,
 ) TrackingService {
@@ -54,10 +59,17 @@ func NewTrackingService(
 		ndrRepo:      ndrRepo,
 		webhookRepo:  webhookRepo,
 		orderHooks:   orderHooks,
+		inventory:    inventory,
 		couriers:     couriers,
 		applier:      applier,
 		flight:       &cachekit.Flight{},
 	}
+}
+
+// SetFileGateway wires presigned image resolution for tracking responses.
+// Safe to call with nil (disables image enrichment).
+func (s *TrackingServiceImpl) SetFileGateway(gateway filegateway.FileDisplayGateway) {
+	s.fileGateway = gateway
 }
 
 // GetCustomerTrack returns the buyer's boxes: ownership-checked, sanitized
@@ -83,14 +95,28 @@ func (s *TrackingServiceImpl) GetCustomerTrack(
 	if currency == "" {
 		currency = "INR"
 	}
+	// Buyer-facing shape: delivery address and item details are the buyer's
+	// own order data, but the pickup warehouse is seller-side information.
+	itemDetails := make(map[uint]model.FulfillmentOrderItemView, len(view.Items))
+	for _, line := range view.Items {
+		itemDetails[line.OrderItemID] = line
+	}
+	media := resolveSnapshotMedia(ctx, s.fileGateway, view.SellerID, snapshotFileIDs(view.Items))
 	responses := make([]model.ShipmentResponse, 0, len(shipments))
 	for i := range shipments {
 		shipment := &shipments[i]
-		mapped := model.ToShipmentResponse(shipment, shipment.Items, currency)
+		mapped := model.ToShipmentResponse(shipment, shipment.Items, model.ShipmentResponseContext{
+			CurrencyCode:    currency,
+			OrderNumber:     view.OrderNumber,
+			DeliveryAddress: view.DeliveryAddress,
+			OrderItems:      itemDetails,
+			Media:           media,
+		})
 		mapped.SellerID = 0
 		mapped.BookRequestedAt = nil
 		mapped.BookAttempts = 0
 		mapped.NDR = nil
+		mapped.PickupLocation = nil
 		events, err := s.eventRepo.FindByShipmentID(ctx, shipment.ID)
 		if err != nil {
 			return nil, err
@@ -153,11 +179,28 @@ func (s *TrackingServiceImpl) fullDetail(
 		return model.ShipmentResponse{}, err
 	}
 	view, err := s.orderHooks.GetOrderForFulfillment(ctx, shipment.OrderID)
-	currency := "INR"
-	if err == nil && view.CurrencyCode != "" {
-		currency = view.CurrencyCode
+	responseCtx := model.ShipmentResponseContext{CurrencyCode: "INR"}
+	if err == nil && view != nil {
+		if view.CurrencyCode != "" {
+			responseCtx.CurrencyCode = view.CurrencyCode
+		}
+		responseCtx.OrderNumber = view.OrderNumber
+		responseCtx.DeliveryAddress = view.DeliveryAddress
+		responseCtx.OrderItems = make(map[uint]model.FulfillmentOrderItemView, len(view.Items))
+		for _, line := range view.Items {
+			responseCtx.OrderItems[line.OrderItemID] = line
+		}
+		responseCtx.Media = resolveSnapshotMedia(ctx, s.fileGateway, view.SellerID, snapshotFileIDs(view.Items))
 	}
-	mapped := model.ToShipmentResponse(shipment, shipment.Items, currency)
+	if pickup := derefUint(shipment.PickupLocationID); pickup != 0 {
+		if snapshots, lerr := s.inventory.GetLocationSnapshots(ctx, shipment.SellerID, []uint{pickup}); lerr == nil {
+			if snapshot, ok := snapshots[pickup]; ok {
+				loc := snapshot
+				responseCtx.PickupLocation = &loc
+			}
+		}
+	}
+	mapped := model.ToShipmentResponse(shipment, shipment.Items, responseCtx)
 	events, err := s.eventRepo.FindByShipmentID(ctx, shipment.ID)
 	if err != nil {
 		return model.ShipmentResponse{}, err

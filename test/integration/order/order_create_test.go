@@ -22,7 +22,7 @@ func (s *OrderSuite) TestScenario1_1_CreateOrderReturnsCorrectStatus() {
 	s.Require().Equal("pending", data["status"])
 }
 
-// ─── 1.2 Order number format matches ORD-<epoch_ms>-<seller_b36>-<random> ──
+// ─── 1.2 Order number matches ORD<sellerId><6-digit seq> ─────────────────────
 
 func (s *OrderSuite) TestScenario1_2_OrderNumberFormat() {
 	s.addItemToCart(1, 1)
@@ -33,8 +33,8 @@ func (s *OrderSuite) TestScenario1_2_OrderNumberFormat() {
 
 	orderNumber, _ := data["orderNumber"].(string)
 	s.Require().
-		True(strings.HasPrefix(orderNumber, "ORD-"), "orderNumber must start with ORD-: %s", orderNumber)
-	pattern := regexp.MustCompile(`^ORD-\d{13}-[0-9A-Z]+-[0-9A-Z]+$`)
+		True(strings.HasPrefix(orderNumber, "ORD"), "orderNumber must start with ORD: %s", orderNumber)
+	pattern := regexp.MustCompile(`^ORD\d+[0-9]{6}$`)
 	s.Require().
 		True(pattern.MatchString(orderNumber), "orderNumber format mismatch: %s", orderNumber)
 }

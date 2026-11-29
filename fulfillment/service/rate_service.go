@@ -185,9 +185,13 @@ func (s *RateServiceImpl) lanePincodes(
 	if err != nil {
 		return "", "", err
 	}
+	deliveryPincode := ""
+	if view.DeliveryAddress != nil {
+		deliveryPincode = view.DeliveryAddress.ZipCode
+	}
 	for _, row := range rows {
 		if row.LocationID == pickupLocationID && row.Pincode != "" {
-			return row.Pincode, view.DeliveryPincode, nil
+			return row.Pincode, deliveryPincode, nil
 		}
 	}
 	return "", "", fulfillmenterrors.ErrorFulfillmentInvalidState.WithMessagef(

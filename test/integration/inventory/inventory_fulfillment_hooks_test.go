@@ -13,23 +13,49 @@ import (
 	"ecommerce-be/inventory/repository"
 	invService "ecommerce-be/inventory/service"
 	"ecommerce-be/test/integration/setup"
+	userModel "ecommerce-be/user/model"
 
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 )
 
-// stubPincodeResolver maps warehouse address ids to pincodes (mirrors the
-// mock seed addresses: 10 → 95112, 11 → 94102).
-type stubPincodeResolver struct {
-	pincodes map[uint]string
+// stubAddressResolver maps warehouse address ids to pincodes and full
+// addresses (mirrors the mock seed addresses: 10 → 95112, 11 → 94102).
+type stubAddressResolver struct {
+	pincodes  map[uint]string
+	addresses map[uint]userModel.AddressResponse
 }
 
-func (s *stubPincodeResolver) GetPincode(_ context.Context, addressID uint, _ uint) (string, error) {
+func (s *stubAddressResolver) GetPincode(_ context.Context, addressID uint, _ uint) (string, error) {
 	pincode, ok := s.pincodes[addressID]
 	if !ok {
 		return "", fmt.Errorf("test stub: unknown address %d", addressID)
 	}
 	return pincode, nil
+}
+
+func (s *stubAddressResolver) GetAddressesByID(
+	_ context.Context,
+	_ uint,
+	addressIDs []uint,
+) (map[uint]userModel.AddressResponse, error) {
+	result := make(map[uint]userModel.AddressResponse, len(addressIDs))
+	for _, id := range addressIDs {
+		if addr, ok := s.addresses[id]; ok {
+			result[id] = addr
+		}
+	}
+	return result, nil
+}
+
+func newStubAddressResolver() *stubAddressResolver {
+	return &stubAddressResolver{
+		pincodes: map[uint]string{10: "95112", 11: "94102"},
+		addresses: map[uint]userModel.AddressResponse{
+			10: {ID: 10, Address: "1 Market St", City: "San Francisco", State: "CA", ZipCode: "95112", CountryID: 1},
+			11: {ID: 11, Address: "2 Lake St", City: "Oakland", State: "CA", ZipCode: "94102", CountryID: 1},
+		},
+	}
 }
 
 // fakeManageService stands in for InventoryManageService: it records bulk
@@ -88,7 +114,7 @@ func (s *InventoryFulfillmentHooksSuite) SetupSuite() {
 	s.manage = &fakeManageService{}
 	s.hooks = invService.NewInventoryFulfillmentHooks(
 		s.invRepo, s.resRepo, s.txnRepo, s.locRepo,
-		&stubPincodeResolver{pincodes: map[uint]string{10: "95112", 11: "94102"}},
+		newStubAddressResolver(),
 	)
 	s.resSvc = invService.NewInventoryReservationService(
 		s.resRepo, s.invRepo,

@@ -6,6 +6,7 @@ import (
 
 	"ecommerce-be/common/db"
 	"ecommerce-be/common/log"
+	"ecommerce-be/common/sequence"
 	"ecommerce-be/fulfillment/entity"
 	fulfillmenterrors "ecommerce-be/fulfillment/error"
 	"ecommerce-be/fulfillment/model"
@@ -370,8 +371,14 @@ func (p *ShipmentPlannerImpl) insertDrafts(
 	}
 
 	var draftIDs []uint
+	// One block reservation covers every box this plan creates; the numbers are
+	// consecutive so a multi-warehouse order reads in creation order.
+	firstSeq, err := sequence.Next(ctx, view.SellerID, sequence.ScopeShipment, len(locationOrder))
+	if err != nil {
+		return nil, err
+	}
 	for i, locationID := range locationOrder {
-		id, err := p.createDraftBox(ctx, view, locationID, i == 0, codRemaining, byLocation[locationID], measures[locationID])
+		id, err := p.createDraftBox(ctx, view, locationID, i == 0, firstSeq+int64(i), codRemaining, byLocation[locationID], measures[locationID])
 		if err != nil {
 			return nil, err
 		}
@@ -388,18 +395,22 @@ func (p *ShipmentPlannerImpl) createDraftBox(
 	view *model.FulfillmentOrderView,
 	locationID uint,
 	firstBox bool,
+	shipmentSeq int64,
 	codRemaining int64,
 	lines []allocation,
 	measure *draftMeasure,
 ) (uint, error) {
 	shipment := &entity.FulfillmentShipment{
-		OrderID:                  view.OrderID,
-		SellerID:                 view.SellerID,
-		Status:                   entity.SHIPMENT_STATUS_DRAFT,
-		PickupLocationID:         &locationID,
-		DeliveryAddressID:        uintPtr(view.DeliveryAddressID),
-		DeliveryAddressRevisedAt: &view.DeliveryAddressUpdatedAt,
-		RawRef:                   map[string]any{},
+		ShipmentNumber:   sequence.Format("SHP", view.SellerID, shipmentSeq),
+		OrderID:          view.OrderID,
+		SellerID:         view.SellerID,
+		Status:           entity.SHIPMENT_STATUS_DRAFT,
+		PickupLocationID: &locationID,
+		RawRef:           map[string]any{},
+	}
+	if view.DeliveryAddress != nil {
+		shipment.DeliveryAddressID = uintPtr(view.DeliveryAddress.ID)
+		shipment.DeliveryAddressRevisedAt = &view.DeliveryAddress.UpdatedAt
 	}
 	if firstBox {
 		shipment.CodCents = codRemaining
