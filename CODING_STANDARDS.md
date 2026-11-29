@@ -229,6 +229,46 @@ func ResetInstance() {
 }
 ```
 
+### Database Transactions
+
+**Never call `.Begin()`, `.Commit()` or `.Rollback()` outside `common/db`.**
+
+`db.DB(ctx)` returns the ambient transaction when a caller already opened one,
+so `db.DB(ctx).Begin()` produces a handle whose `ConnPool` is a `*sql.Tx`.
+Committing it fails with `gorm.ErrInvalidTransaction` ("invalid transaction").
+
+❌ **Wrong** — fails whenever the caller is already transactional:
+
+```go
+func (r *AddressRepository) Create(ctx context.Context, a *entity.Address) error {
+    tx := db.DB(ctx).Begin()   // ❌ ErrInvalidTransaction if ctx holds a tx
+    if err := tx.Create(a).Error; err != nil {
+        tx.Rollback()
+        return err
+    }
+    return tx.Commit().Error
+}
+```
+
+✅ **Correct** — works standalone *and* inside a caller's transaction:
+
+```go
+func (r *AddressRepository) Create(ctx context.Context, a *entity.Address) error {
+    return db.WithTransaction(ctx, func(ctx context.Context) error {
+        return db.DB(ctx).Create(a).Error
+    })
+}
+```
+
+| Helper | Use when |
+| --- | --- |
+| `db.DB(ctx)` | Every single query in a repository |
+| `db.WithTransaction(ctx, fn)` | A method needs several statements to be atomic — from a service *or* a repository |
+
+`WithTransaction` reuses an ambient transaction, so nesting is always safe.
+`TestNoAdHocTransactions` (in `test/common/db`) fails the build if a hand-rolled
+transaction reappears outside `common/db`.
+
 ---
 
 ## 📦 Code Organization
@@ -284,8 +324,9 @@ func (s *ProductServiceImpl) CreateProduct(req model.CreateProductRequest) error
     // ... error handling
 
     // Transaction - 20 lines
-    tx := s.db.Begin()
-    // ... transaction logic
+    err := db.WithTransaction(ctx, func(ctx context.Context) error {
+        // ... transaction logic
+    })
 
     // Create product - 15 lines
     product := &entity.Product{...}

@@ -3,7 +3,6 @@ package singleton
 import (
 	"sync"
 
-	"ecommerce-be/common/db"
 	"ecommerce-be/user/repository"
 )
 
@@ -31,9 +30,8 @@ func NewRepositoryFactory() *RepositoryFactory {
 // Uses db.GetDB() to fetch current database connection dynamically
 func (f *RepositoryFactory) initialize() {
 	f.once.Do(func() {
-		currentDB := db.GetDB()
 		f.userRepo = repository.NewUserRepository()
-		f.addressRepo = repository.NewAddressRepository(currentDB)
+		f.addressRepo = repository.NewAddressRepository()
 		f.countryRepo = repository.NewCountryRepository()
 		f.currencyRepo = repository.NewCurrencyRepository()
 		f.countryCurrencyRepo = repository.NewCountryCurrencyRepository()

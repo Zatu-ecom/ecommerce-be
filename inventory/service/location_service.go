@@ -120,7 +120,7 @@ func (s *LocationServiceImpl) UpdateLocation(
 
 		// Handle address update or fetch (sync address type if location type changed)
 		address, err := s.handleAddressForUpdate(
-			ctx,
+			txCtx,
 			req.Address,
 			location.AddressID,
 			sellerID,

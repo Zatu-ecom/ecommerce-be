@@ -26,40 +26,37 @@ type AddressRepository interface {
 type AddressRepositoryImpl struct{}
 
 // NewAddressRepository creates a new instance of AddressRepository
-func NewAddressRepository(db *gorm.DB) AddressRepository {
+//
+// No DB handle is injected: every method resolves db.DB(ctx) per call so it
+// joins the caller's transaction instead of using a captured root pool.
+func NewAddressRepository() AddressRepository {
 	return &AddressRepositoryImpl{}
 }
 
 // Create creates a new address in the database
 func (r *AddressRepositoryImpl) Create(ctx context.Context, address *entity.Address) error {
-	// If this is the first address or marked as default, ensure it's set as default
+	// The first address for a user is always the default one. Decide that before
+	// opening the atomic block so the intent does not depend on branch order.
 	var count int64
 	db.DB(ctx).Model(&entity.Address{}).Where("user_id = ?", address.UserID).Count(&count)
+	if count == 0 {
+		address.IsDefault = true
+	}
 
 	if count == 0 || address.IsDefault {
-		// If this is the first address or marked as default
-		tx := db.DB(ctx).Begin()
-		// Reset all existing addresses to non-default if this one is default.
-		// Use UpdateColumn to skip Address BeforeSave/BeforeUpdate hooks that
-		// validate Type on an empty model (would fail with invalid address type).
-		if address.IsDefault {
-			if err := tx.Model(&entity.Address{}).
-				Where("user_id = ?", address.UserID).
-				UpdateColumn("is_default", false).Error; err != nil {
-				tx.Rollback()
-				return err
+		return db.WithTransaction(ctx, func(ctx context.Context) error {
+			// Reset all existing addresses to non-default if this one is default.
+			// Use UpdateColumn to skip Address BeforeSave/BeforeUpdate hooks that
+			// validate Type on an empty model (would fail with invalid address type).
+			if address.IsDefault {
+				if err := db.DB(ctx).Model(&entity.Address{}).
+					Where("user_id = ?", address.UserID).
+					UpdateColumn("is_default", false).Error; err != nil {
+					return err
+				}
 			}
-		} else if count == 0 {
-			// If this is the first address, make it default
-			address.IsDefault = true
-		}
-
-		if err := tx.Create(address).Error; err != nil {
-			tx.Rollback()
-			return err
-		}
-
-		return tx.Commit().Error
+			return db.DB(ctx).Create(address).Error
+		})
 	}
 
 	return db.DB(ctx).Create(address).Error
@@ -100,24 +97,17 @@ func (r *AddressRepositoryImpl) FindByUserID(
 
 // Update updates an existing address
 func (r *AddressRepositoryImpl) Update(ctx context.Context, address *entity.Address) error {
-	tx := db.DB(ctx).Begin()
-
-	// If setting as default, reset other addresses (skip hooks — empty model).
-	if address.IsDefault {
-		if err := tx.Model(&entity.Address{}).
-			Where("user_id = ? AND id != ?", address.UserID, address.ID).
-			UpdateColumn("is_default", false).Error; err != nil {
-			tx.Rollback()
-			return err
+	return db.WithTransaction(ctx, func(ctx context.Context) error {
+		// If setting as default, reset other addresses (skip hooks — empty model).
+		if address.IsDefault {
+			if err := db.DB(ctx).Model(&entity.Address{}).
+				Where("user_id = ? AND id != ?", address.UserID, address.ID).
+				UpdateColumn("is_default", false).Error; err != nil {
+				return err
+			}
 		}
-	}
-
-	if err := tx.Save(address).Error; err != nil {
-		tx.Rollback()
-		return err
-	}
-
-	return tx.Commit().Error
+		return db.DB(ctx).Save(address).Error
+	})
 }
 
 // Delete deletes an address by ID and user ID
@@ -139,55 +129,46 @@ func (r *AddressRepositoryImpl) Delete(ctx context.Context, id uint, userID uint
 		return errors.New(constant.CANNOT_DELETE_ONLY_DEFAULT_ADDRESS_MSG)
 	}
 
-	tx := db.DB(ctx).Begin()
+	return db.WithTransaction(ctx, func(ctx context.Context) error {
+		if err := db.DB(ctx).Where("id = ? AND user_id = ?", id, userID).
+			Delete(&entity.Address{}).Error; err != nil {
+			return err
+		}
 
-	if err := tx.Where("id = ? AND user_id = ?", id, userID).Delete(&entity.Address{}).Error; err != nil {
-		tx.Rollback()
-		return err
-	}
-
-	// If we deleted the default address and there are other addresses, set the first one as default
-	if address.IsDefault && count > 1 {
-		var newDefaultAddress entity.Address
-		if err := tx.Where("user_id = ?", userID).First(&newDefaultAddress).Error; err == nil {
-			newDefaultAddress.IsDefault = true
-			if err := tx.Save(&newDefaultAddress).Error; err != nil {
-				tx.Rollback()
-				return err
+		// If we deleted the default address and there are other addresses, set the first one as default
+		if address.IsDefault && count > 1 {
+			var newDefaultAddress entity.Address
+			if err := db.DB(ctx).Where("user_id = ?", userID).First(&newDefaultAddress).Error; err == nil {
+				newDefaultAddress.IsDefault = true
+				return db.DB(ctx).Save(&newDefaultAddress).Error
 			}
 		}
-	}
 
-	return tx.Commit().Error
+		return nil
+	})
 }
 
 // SetDefault sets an address as the default address
 func (r *AddressRepositoryImpl) SetDefault(ctx context.Context, id uint, userID uint) error {
-	tx := db.DB(ctx).Begin()
-
-	// Reset all addresses to non-default (skip hooks — empty model).
-	if err := tx.Model(&entity.Address{}).
-		Where("user_id = ?", userID).
-		UpdateColumn("is_default", false).Error; err != nil {
-		tx.Rollback()
-		return err
-	}
-
-	// Set the specified address as default
-	address := entity.Address{}
-	if err := tx.Where("id = ? AND user_id = ?", id, userID).First(&address).Error; err != nil {
-		tx.Rollback()
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return errors.New(constant.ADDRESS_NOT_FOUND_MSG)
+	return db.WithTransaction(ctx, func(ctx context.Context) error {
+		// Reset all addresses to non-default (skip hooks — empty model).
+		if err := db.DB(ctx).Model(&entity.Address{}).
+			Where("user_id = ?", userID).
+			UpdateColumn("is_default", false).Error; err != nil {
+			return err
 		}
-		return err
-	}
 
-	address.IsDefault = true
-	if err := tx.Save(&address).Error; err != nil {
-		tx.Rollback()
-		return err
-	}
+		// Set the specified address as default
+		address := entity.Address{}
+		if err := db.DB(ctx).Where("id = ? AND user_id = ?", id, userID).
+			First(&address).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return errors.New(constant.ADDRESS_NOT_FOUND_MSG)
+			}
+			return err
+		}
 
-	return tx.Commit().Error
+		address.IsDefault = true
+		return db.DB(ctx).Save(&address).Error
+	})
 }
