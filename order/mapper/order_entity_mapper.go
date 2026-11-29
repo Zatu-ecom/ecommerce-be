@@ -6,12 +6,14 @@ import (
 
 	"ecommerce-be/common/db"
 	"ecommerce-be/order/entity"
-	orderUtils "ecommerce-be/order/utils"
 )
 
 // BuildOrderEntity maps checkout snapshot totals into the persistent order root entity.
+// orderNumber is allocated by the caller from the seller's sequence inside the
+// creation transaction, so this mapper stays free of I/O.
 func BuildOrderEntity(
 	userID, sellerID uint,
+	orderNumber string,
 	fulfillmentType entity.FulfillmentType,
 	status entity.OrderStatus,
 	metadata map[string]any,
@@ -21,7 +23,7 @@ func BuildOrderEntity(
 	return &entity.Order{
 		UserID:          userID,
 		SellerID:        &sellerID,
-		OrderNumber:     orderUtils.GenerateOrderNumber(sellerID),
+		OrderNumber:     orderNumber,
 		Status:          status,
 		SubtotalCents:   subtotalCents,
 		TaxCents:        taxCents,

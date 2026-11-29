@@ -66,6 +66,14 @@ type FulfillmentInventoryHooks interface {
 	// UnfulfillHolds returns FULFILLED holds to CONFIRMED when a booked box
 	// is cancelled pre-pickup (goods never left). Keeps re-planning working.
 	UnfulfillHolds(ctx context.Context, sellerID uint, orderID uint, lines []fulfillmentmodel.ReservationLine) error
+	// GetLocationSnapshots returns warehouse name/type/active plus full address
+	// for the ids, so shipment responses can render where a box ships from.
+	// Missing or foreign ids are simply absent; that is not an error.
+	GetLocationSnapshots(
+		ctx context.Context,
+		sellerID uint,
+		locationIDs []uint,
+	) (map[uint]fulfillmentmodel.LocationSnapshotView, error)
 }
 
 // FulfillmentProductHooks is the narrow surface fulfillment may call on the

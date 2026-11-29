@@ -47,7 +47,7 @@ func NewVariantMediaRepository() VariantMediaRepository {
 }
 
 func (r *variantMediaRepository) Create(ctx context.Context, media *entity.VariantMedia) error {
-	return db.GetDB().WithContext(ctx).Create(media).Error
+	return db.DB(ctx).Create(media).Error
 }
 
 func (r *variantMediaRepository) FindByVariantAndFile(
@@ -56,7 +56,7 @@ func (r *variantMediaRepository) FindByVariantAndFile(
 	fileID string,
 ) (*entity.VariantMedia, error) {
 	var media entity.VariantMedia
-	result := db.GetDB().WithContext(ctx).
+	result := db.DB(ctx).
 		Where("variant_id = ? AND file_id = ?", variantID, fileID).
 		First(&media)
 	if result.Error != nil {
@@ -76,7 +76,7 @@ func (r *variantMediaRepository) FindByVariantIDs(
 		return nil, nil
 	}
 	var items []entity.VariantMedia
-	result := db.GetDB().WithContext(ctx).
+	result := db.DB(ctx).
 		Where("variant_id IN ?", variantIDs).
 		Order("variant_id ASC, display_order ASC, id ASC").
 		Find(&items)
@@ -99,14 +99,14 @@ func (r *variantMediaRepository) UpdateMetadata(
 	if len(updates) == 0 {
 		return nil
 	}
-	return db.GetDB().WithContext(ctx).
+	return db.DB(ctx).
 		Model(&entity.VariantMedia{}).
 		Where("id = ?", id).
 		Updates(updates).Error
 }
 
 func (r *variantMediaRepository) UnsetPrimary(ctx context.Context, variantID uint) error {
-	return db.GetDB().WithContext(ctx).
+	return db.DB(ctx).
 		Model(&entity.VariantMedia{}).
 		Where("variant_id = ? AND is_primary = true", variantID).
 		Update("is_primary", false).Error
@@ -114,7 +114,7 @@ func (r *variantMediaRepository) UnsetPrimary(ctx context.Context, variantID uin
 
 func (r *variantMediaRepository) PromoteFallbackPrimary(ctx context.Context, variantID uint) error {
 	var candidate entity.VariantMedia
-	result := db.GetDB().WithContext(ctx).
+	result := db.DB(ctx).
 		Where("variant_id = ?", variantID).
 		Order("display_order ASC, id ASC").
 		First(&candidate)
@@ -124,13 +124,13 @@ func (r *variantMediaRepository) PromoteFallbackPrimary(ctx context.Context, var
 		}
 		return result.Error
 	}
-	return db.GetDB().WithContext(ctx).
+	return db.DB(ctx).
 		Model(&entity.VariantMedia{}).
 		Where("id = ?", candidate.ID).
 		Update("is_primary", true).Error
 }
 
 func (r *variantMediaRepository) Delete(ctx context.Context, id uint) error {
-	return db.GetDB().WithContext(ctx).
+	return db.DB(ctx).
 		Delete(&entity.VariantMedia{}, id).Error
 }

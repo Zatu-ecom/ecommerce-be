@@ -88,8 +88,12 @@ func (s ShipmentStatus) IsTerminal() bool {
 
 type FulfillmentShipment struct {
 	db.BaseEntity
-	OrderID  uint `json:"orderId"  gorm:"column:order_id;not null;index"`
-	SellerID uint `json:"sellerId" gorm:"column:seller_id;not null;index"`
+	// ShipmentNumber is the seller-facing display number (SHP<seller><seq>).
+	// Display only — never used as an integration key: per-seller sequences
+	// collide across sellers at the provider, which still receives the id.
+	ShipmentNumber string `json:"shipmentNumber" gorm:"column:shipment_number;size:40;not null"`
+	OrderID        uint   `json:"orderId"  gorm:"column:order_id;not null;index"`
+	SellerID       uint   `json:"sellerId" gorm:"column:seller_id;not null;index"`
 
 	// NULL in draft (drafts are pre-provider); set at book. No default.
 	ProviderCode *string `json:"providerCode" gorm:"column:provider_code;size:50"`

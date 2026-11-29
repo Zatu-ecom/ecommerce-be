@@ -2,6 +2,8 @@ package model
 
 import (
 	"time"
+
+	"ecommerce-be/common/db"
 )
 
 // ─── Cross-module hook DTOs ─────────────────────────────────────────────────
@@ -10,28 +12,41 @@ import (
 // without creating import cycles. fulfillment/service/hooks.go owns the
 // interfaces; this file owns the shared shapes.
 
+// FulfillmentAddressView is a full postal address held in memory only: the
+// delivery snapshot from order_address, or a warehouse address. It carries no
+// coordinates beyond lat/long and never crosses the module boundary as an ID.
+type FulfillmentAddressView struct {
+	ID        uint
+	Type      string
+	Address   string
+	Landmark  string
+	City      string
+	State     string
+	ZipCode   string
+	CountryID uint
+	Latitude  *float64
+	Longitude *float64
+	// UpdatedAt is the delivery revision stamp (order_address.updated_at);
+	// zero for warehouse addresses.
+	UpdatedAt time.Time
+}
+
 // FulfillmentOrderView is the planning input for one order.
 type FulfillmentOrderView struct {
-	OrderID         uint
-	SellerID        uint
-	UserID          uint
+	OrderID  uint
+	SellerID uint
+	UserID   uint
+	// OrderNumber is the seller-facing display number the dashboard shows.
+	OrderNumber     string
 	Items           []FulfillmentOrderItemView
 	FulfillmentType string
 	// Status gates planning: only confirmed orders plan (pending → 409).
 	Status string
-	// DeliveryAddressID is the logical ref to order_address; pincode and
-	// revision timestamp travel in memory only, never stored.
-	DeliveryAddressID        uint
-	DeliveryAddressUpdatedAt time.Time
-	DeliveryPincode          string
-	// Delivery street/city/state + recipient come from the order address
-	// snapshot and the customer profile: courier payloads need them, and
-	// fulfillment must not re-read user tables itself.
-	DeliveryStreet string
-	DeliveryCity   string
-	DeliveryState  string
-	RecipientName  string
-	RecipientPhone string
+	// DeliveryAddress is the order's shipping snapshot: street/city/state and
+	// the revision timestamp travel in memory only, never stored on the box.
+	DeliveryAddress *FulfillmentAddressView
+	RecipientName   string
+	RecipientPhone  string
 	// CodCents is the collect amount (0 = prepaid).
 	CodCents int64
 	// CurrencyCode is the seller's display currency (ISO code). Empty when
@@ -40,16 +55,34 @@ type FulfillmentOrderView struct {
 	CurrencyCode string
 }
 
-// FulfillmentOrderItemView is one shippable order line. Names and prices
-// travel along so courier payloads (manifests, customs) render without a
-// second order read at book time.
+// FulfillmentOrderItemView is one shippable order line. It mirrors the
+// immutable order_item snapshot, so callers render what the buyer actually
+// bought without re-reading the product tables (a renamed or deleted product
+// must not rewrite history).
 type FulfillmentOrderItemView struct {
-	OrderItemID    uint
-	VariantID      *uint
+	OrderItemID uint
+	ProductID   *uint
+	VariantID   *uint
+	ProductName string
+	VariantName *string
+	SKU         string
+	// ImageFileID is the stable file reference; ImageURL is the stripped
+	// snapshot path. Both may be nil when the variant had no image.
+	ImageFileID    *string
+	ImageURL       *string
 	Quantity       int
-	ProductName    string
-	SKU            string
 	UnitPriceCents int64
+	LineTotalCents int64
+	Attributes     db.JSONMap
+}
+
+// LocationSnapshotView is one pickup warehouse with its postal address.
+type LocationSnapshotView struct {
+	ID       uint
+	Name     string
+	Type     string
+	IsActive bool
+	Address  FulfillmentAddressView
 }
 
 // FulfillmentLine is one box line: order item id + quantity in this box.

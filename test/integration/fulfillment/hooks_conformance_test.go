@@ -71,6 +71,5 @@ func (s *HooksConformanceSuite) TestOrderViewDefaultsAreSafe() {
 	view := fulfillmentmodel.FulfillmentOrderView{}
 	require.Equal(t, int64(0), view.CodCents)
 	require.Empty(t, view.Items)
-	require.Zero(t, view.DeliveryAddressID)
-	require.True(t, view.DeliveryAddressUpdatedAt.IsZero())
+	require.Nil(t, view.DeliveryAddress)
 }

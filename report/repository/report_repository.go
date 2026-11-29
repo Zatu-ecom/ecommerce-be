@@ -5,9 +5,8 @@ import (
 	"fmt"
 	"time"
 
+	"ecommerce-be/common/db"
 	"ecommerce-be/order/entity"
-
-	"gorm.io/gorm"
 )
 
 // sanitizeTimezone returns a known-safe IANA timezone name. Falls back to UTC
@@ -75,14 +74,15 @@ type ReportRepository interface {
 	) ([]TrendMetric, error)
 }
 
-type reportRepository struct {
-	db *gorm.DB
-}
+// reportRepository reads reporting aggregates.
+//
+// It deliberately does NOT hold a *gorm.DB: a captured handle is the root
+// connection pool, so reads would escape the caller's transaction. db.DB(ctx)
+// resolves the transaction-aware handle per call.
+type reportRepository struct{}
 
-func NewReportRepository(db *gorm.DB) ReportRepository {
-	return &reportRepository{
-		db: db,
-	}
+func NewReportRepository() ReportRepository {
+	return &reportRepository{}
 }
 
 func (r *reportRepository) GetSummaryMetrics(
@@ -96,7 +96,7 @@ func (r *reportRepository) GetSummaryMetrics(
 		string(entity.ORDER_STATUS_COMPLETED),
 	}
 
-	query := r.db.WithContext(ctx).
+	query := db.DB(ctx).
 		Model(&entity.Order{}).
 		Select(`
 			COALESCE(SUM(total_cents), 0) as total_revenue,
@@ -154,7 +154,7 @@ func (r *reportRepository) GetSalesTrendsMetrics(
 		bucketExpr,
 	)
 
-	query := r.db.WithContext(ctx).
+	query := db.DB(ctx).
 		Model(&entity.Order{}).
 		Select(selectQuery).
 		Where("status IN ?", validStatuses)

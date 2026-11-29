@@ -89,14 +89,14 @@ func NewWishlistItemRepository() WishlistItemRepository {
 	return &wishlistItemRepositoryImpl{}
 }
 
-// getDB returns the database connection
-func (r *wishlistItemRepositoryImpl) getDB() *gorm.DB {
-	return db.GetDB()
+// getDB returns the transaction-aware handle for ctx
+func (r *wishlistItemRepositoryImpl) getDB(ctx context.Context) *gorm.DB {
+	return db.DB(ctx)
 }
 
 // Create creates a new wishlist item
 func (r *wishlistItemRepositoryImpl) Create(ctx context.Context, item *entity.WishlistItem) error {
-	return r.getDB().WithContext(ctx).Create(item).Error
+	return r.getDB(ctx).Create(item).Error
 }
 
 // FindByID finds a wishlist item by ID
@@ -105,7 +105,7 @@ func (r *wishlistItemRepositoryImpl) FindByID(
 	id uint,
 ) (*entity.WishlistItem, error) {
 	var item entity.WishlistItem
-	err := r.getDB().WithContext(ctx).First(&item, id).Error
+	err := r.getDB(ctx).First(&item, id).Error
 	if err != nil {
 		return nil, err
 	}
@@ -118,7 +118,7 @@ func (r *wishlistItemRepositoryImpl) FindByWishlistIDAndVariantID(
 	wishlistID, variantID uint,
 ) (*entity.WishlistItem, error) {
 	var item entity.WishlistItem
-	err := r.getDB().WithContext(ctx).
+	err := r.getDB(ctx).
 		Where("wishlist_id = ? AND variant_id = ?", wishlistID, variantID).
 		First(&item).Error
 	if err != nil {
@@ -129,12 +129,12 @@ func (r *wishlistItemRepositoryImpl) FindByWishlistIDAndVariantID(
 
 // Update updates a wishlist item
 func (r *wishlistItemRepositoryImpl) Update(ctx context.Context, item *entity.WishlistItem) error {
-	return r.getDB().WithContext(ctx).Save(item).Error
+	return r.getDB(ctx).Save(item).Error
 }
 
 // Delete deletes a wishlist item (soft delete)
 func (r *wishlistItemRepositoryImpl) Delete(ctx context.Context, id uint) error {
-	return r.getDB().WithContext(ctx).Delete(&entity.WishlistItem{}, id).Error
+	return r.getDB(ctx).Delete(&entity.WishlistItem{}, id).Error
 }
 
 // ExistsByWishlistIDAndVariantID checks if item exists in wishlist
@@ -143,7 +143,7 @@ func (r *wishlistItemRepositoryImpl) ExistsByWishlistIDAndVariantID(
 	wishlistID, variantID uint,
 ) (bool, error) {
 	var count int64
-	err := r.getDB().WithContext(ctx).
+	err := r.getDB(ctx).
 		Model(&entity.WishlistItem{}).
 		Where("wishlist_id = ? AND variant_id = ?", wishlistID, variantID).
 		Count(&count).Error
@@ -159,7 +159,7 @@ func (r *wishlistItemRepositoryImpl) IsVariantInUserWishlist(
 	variantID, userID uint,
 ) (bool, error) {
 	var isWishlisted bool
-	err := r.getDB().WithContext(ctx).Raw(`
+	err := r.getDB(ctx).Raw(`
 		SELECT EXISTS (
 			SELECT 1 FROM wishlist_item wi
 			INNER JOIN wishlist w ON w.id = wi.wishlist_id
@@ -193,7 +193,7 @@ func (r *wishlistItemRepositoryImpl) AreVariantsInUserWishlist(
 
 	// Get all wishlisted variant IDs in a single query
 	var wishlistedIDs []uint
-	err := r.getDB().WithContext(ctx).Raw(`
+	err := r.getDB(ctx).Raw(`
 		SELECT DISTINCT wi.variant_id
 		FROM wishlist_item wi
 		INNER JOIN wishlist w ON w.id = wi.wishlist_id
@@ -223,7 +223,7 @@ func (r *wishlistItemRepositoryImpl) FindWishlistItemsByVariantIDsAndUserID(
 		return []entity.WishlistItem{}, nil
 	}
 	var items []entity.WishlistItem
-	err := r.getDB().WithContext(ctx).Raw(`
+	err := r.getDB(ctx).Raw(`
 		SELECT wi.id, wi.wishlist_id, wi.variant_id, wi.created_at, wi.updated_at
 		FROM wishlist_item wi
 		INNER JOIN wishlist w ON w.id = wi.wishlist_id
@@ -242,7 +242,7 @@ func (r *wishlistItemRepositoryImpl) CountByWishlistID(
 	wishlistID uint,
 ) (int64, error) {
 	var count int64
-	err := r.getDB().WithContext(ctx).
+	err := r.getDB(ctx).
 		Model(&entity.WishlistItem{}).
 		Where("wishlist_id = ?", wishlistID).
 		Count(&count).Error
@@ -256,7 +256,7 @@ func (r *wishlistItemRepositoryImpl) DeleteOldestByWishlistID(
 ) error {
 	// Find the oldest item (by created_at ASC)
 	var oldestItem entity.WishlistItem
-	err := r.getDB().WithContext(ctx).
+	err := r.getDB(ctx).
 		Where("wishlist_id = ?", wishlistID).
 		Order("created_at ASC").
 		First(&oldestItem).Error
@@ -265,7 +265,7 @@ func (r *wishlistItemRepositoryImpl) DeleteOldestByWishlistID(
 	}
 
 	// Delete the oldest item
-	return r.getDB().WithContext(ctx).Delete(&entity.WishlistItem{}, oldestItem.ID).Error
+	return r.getDB(ctx).Delete(&entity.WishlistItem{}, oldestItem.ID).Error
 }
 
 // FindVariantIDsByWishlistID finds all variant IDs for a wishlist with pagination
@@ -279,7 +279,7 @@ func (r *wishlistItemRepositoryImpl) FindVariantIDsByWishlistID(
 	var variantIDs []uint
 
 	// Count total items
-	err := r.getDB().WithContext(ctx).
+	err := r.getDB(ctx).
 		Model(&entity.WishlistItem{}).
 		Where("wishlist_id = ?", wishlistID).
 		Count(&total).Error
@@ -289,7 +289,7 @@ func (r *wishlistItemRepositoryImpl) FindVariantIDsByWishlistID(
 
 	// Get variant IDs with pagination
 	offset := (page - 1) * limit
-	err = r.getDB().WithContext(ctx).
+	err = r.getDB(ctx).
 		Model(&entity.WishlistItem{}).
 		Select("variant_id").
 		Where("wishlist_id = ?", wishlistID).
@@ -315,7 +315,7 @@ func (r *wishlistItemRepositoryImpl) FindWishlistItemsByWishlistID(
 	var items []entity.WishlistItem
 
 	// Count total items
-	err := r.getDB().WithContext(ctx).
+	err := r.getDB(ctx).
 		Model(&entity.WishlistItem{}).
 		Where("wishlist_id = ?", wishlistID).
 		Count(&total).Error
@@ -325,7 +325,7 @@ func (r *wishlistItemRepositoryImpl) FindWishlistItemsByWishlistID(
 
 	// Get wishlist items with pagination (returns ID, variant_id, created_at)
 	offset := (page - 1) * limit
-	err = r.getDB().WithContext(ctx).
+	err = r.getDB(ctx).
 		Where("wishlist_id = ?", wishlistID).
 		Order("created_at DESC").
 		Offset(offset).

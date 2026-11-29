@@ -1,7 +1,6 @@
 package singleton
 
 import (
-	"ecommerce-be/common/db"
 	"ecommerce-be/report/repository"
 )
 
@@ -11,7 +10,9 @@ type RepositoryFactory struct {
 
 func NewRepositoryFactory() *RepositoryFactory {
 	return &RepositoryFactory{
-		reportRepository: repository.NewReportRepository(db.GetDB()),
+		// No DB handle is injected: repositories resolve db.DB(ctx) per call so
+		// they participate in the caller's transaction.
+		reportRepository: repository.NewReportRepository(),
 	}
 }
 

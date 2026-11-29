@@ -147,7 +147,7 @@ Per-area cache flags (all non-secret booleans; dev values from the local `.env`)
 | Key | Secret? | Dev value | Notes |
 |---|---|---|---|
 | `PUBLIC_API_BASE_URL` | No | `http://localhost:8080` | Origin only, no trailing slash; on the VMs it is `http://130.210.26.64` until TLS lands (`https://api.dev.ecom.vitrapay.io`); used for courier webhook URLs |
-| `ENCRYPTION_KEY` | **Yes** | placeholder | 32-byte key protecting stored gateway/courier credentials; never the dev default |
+| `ENCRYPTION_KEY` | **Yes** | placeholder | Exactly 32-character key (`openssl rand -hex 16`) protecting stored gateway/courier credentials; never the dev default |
 | `WORKER_POOL_SIZE` | No | `1` | `5` in production |
 | `MAX_WISHLIST_ITEMS` | No | `100` | |
 | `MAX_WISHLISTS_PER_USER` | No | `10` | |

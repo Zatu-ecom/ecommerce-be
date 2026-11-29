@@ -7,6 +7,7 @@ import (
 
 	"ecommerce-be/common/constants"
 	"ecommerce-be/common/db"
+	"ecommerce-be/common/sequence"
 	inventoryEntity "ecommerce-be/inventory/entity"
 	inventoryModel "ecommerce-be/inventory/model"
 	"ecommerce-be/order/entity"
@@ -155,7 +156,10 @@ func (s *OrderServiceImpl) persistOrderSnapshotGraph(
 	createCtx *createOrderContext,
 ) (*entity.Order, error) {
 	now := time.Now().UTC()
-	order := s.buildCreateOrderEntity(userID, sellerID, req, createCtx, now)
+	order, err := s.buildCreateOrderEntity(txCtx, userID, sellerID, req, createCtx, now)
+	if err != nil {
+		return nil, err
+	}
 	if err := s.orderRepo.CreateOrder(txCtx, order); err != nil {
 		return nil, err
 	}
@@ -253,12 +257,19 @@ func (s *OrderServiceImpl) recordCouponUsagesFromCart(
 }
 
 // buildCreateOrderEntity maps request/cart snapshot totals into the persisted order row.
+// The order number is allocated from the seller's sequence on ctx, which is the
+// creation transaction: the counter bump rolls back with a failed insert.
 func (s *OrderServiceImpl) buildCreateOrderEntity(
+	ctx context.Context,
 	userID, sellerID uint,
 	req model.CreateOrderRequest,
 	createCtx *createOrderContext,
 	now time.Time,
-) *entity.Order {
+) (*entity.Order, error) {
+	seq, err := sequence.Next(ctx, sellerID, sequence.ScopeOrder, 1)
+	if err != nil {
+		return nil, err
+	}
 	shippingCents := int64(0)
 	if createCtx.cartSnapshot.Summary.Shipping != nil {
 		shippingCents = createCtx.cartSnapshot.Summary.Shipping.AmountCents
@@ -266,6 +277,7 @@ func (s *OrderServiceImpl) buildCreateOrderEntity(
 	return mapper.BuildOrderEntity(
 		userID,
 		sellerID,
+		orderUtils.FormatOrderNumber(sellerID, seq),
 		createCtx.fulfillmentType,
 		createCtx.orderStatus,
 		req.Metadata,
@@ -275,7 +287,7 @@ func (s *OrderServiceImpl) buildCreateOrderEntity(
 		createCtx.cartSnapshot.Summary.Tax.AmountCents,
 		createCtx.cartSnapshot.Summary.Total.AmountCents,
 		now,
-	)
+	), nil
 }
 
 // handleCreateOrderReservation creates reservation for reservable statuses and

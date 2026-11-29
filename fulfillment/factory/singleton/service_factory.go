@@ -5,6 +5,9 @@ import (
 	"sync"
 
 	"ecommerce-be/common/cachekit"
+	"ecommerce-be/common/filegateway"
+	fileSingleton "ecommerce-be/file/factory/singleton"
+	filegw "ecommerce-be/file/gateway"
 	fulfillmentfactory "ecommerce-be/fulfillment/factory"
 	fulfillmentmetrics "ecommerce-be/fulfillment/metrics"
 	fulfillmentservice "ecommerce-be/fulfillment/service"
@@ -110,6 +113,12 @@ func (f *ServiceFactory) productHooks() productService.PhysicalSpecService {
 	)
 }
 
+// fileGateway builds the read-only file gateway used to presign snapshot image
+// references. Fulfillment never stores binaries; it only resolves file ids.
+func (f *ServiceFactory) fileGateway() filegateway.FileDisplayGateway {
+	return filegw.NewDisplayGateway(fileSingleton.GetInstance().GetFileReadService())
+}
+
 // GetShipmentPlanner returns the singleton planner (US2+). Hook
 // implementations are built from sibling-module repositories; the product
 // hook serves catalog specs (absent specs degrade to manual weight entry).
@@ -181,15 +190,20 @@ func (f *ServiceFactory) GetWebhookService() fulfillmentservice.WebhookService {
 
 // GetTrackingService returns the singleton tracking service (US4).
 func (f *ServiceFactory) GetTrackingService() fulfillmentservice.TrackingService {
-	return fulfillmentservice.NewTrackingService(
+	svc := fulfillmentservice.NewTrackingService(
 		f.repoFactory.GetShipmentRepository(),
 		f.repoFactory.GetShipmentEventRepository(),
 		f.repoFactory.GetNDRRepository(),
 		f.repoFactory.GetWebhookLogRepository(),
 		f.orderHooks(),
+		f.inventoryHooks(),
 		f.courierFactory,
 		f.GetApplier(),
 	)
+	if impl, ok := svc.(*fulfillmentservice.TrackingServiceImpl); ok {
+		impl.SetFileGateway(f.fileGateway())
+	}
+	return svc
 }
 
 // GetReconcileService returns the singleton reconciler (US4).
@@ -238,6 +252,7 @@ func (f *ServiceFactory) ensureShipmentWiring() {
 		plannerImpl.SetBooker(svcImpl)
 		svcImpl.SetPlanner(planner)
 		svcImpl.SetRateService(f.GetRateService())
+		svcImpl.SetFileGateway(f.fileGateway())
 	}
 	f.planner = planner
 	f.shipmentSvc = svc

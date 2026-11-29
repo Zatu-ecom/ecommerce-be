@@ -11,18 +11,26 @@ import (
 	fulfillmentmodel "ecommerce-be/fulfillment/model"
 	invEntity "ecommerce-be/inventory/entity"
 	"ecommerce-be/inventory/repository"
+	userModel "ecommerce-be/user/model"
 	userService "ecommerce-be/user/service"
 
 	"gorm.io/gorm"
 )
 
-// PincodeResolver narrows the user address surface this file needs: pickup
-// pincodes for warehouse locations. Production wires the real address
-// service (precedent: location_service already depends on it); tests stub it.
-// It returns the pincode string (not the address shape) so external test
-// packages can implement it.
-type PincodeResolver interface {
+// AddressResolver narrows the user address surface this file needs: pickup
+// pincodes for warehouse locations, and full addresses for shipment display.
+// Production wires the real address service (precedent: location_service
+// already depends on it); tests stub it.
+type AddressResolver interface {
+	// GetPincode returns one address's zip code scoped to the seller's user id.
 	GetPincode(ctx context.Context, addressID uint, userID uint) (string, error)
+	// GetAddressesByID returns the requested addresses owned by sellerID,
+	// keyed by address id. Unknown ids are absent, never an error.
+	GetAddressesByID(
+		ctx context.Context,
+		sellerID uint,
+		addressIDs []uint,
+	) (map[uint]userModel.AddressResponse, error)
 }
 
 // InventoryFulfillmentHooksImpl implements fulfillment's
@@ -38,7 +46,7 @@ type InventoryFulfillmentHooksImpl struct {
 	reservationRepo repository.InventoryReservationRepository
 	txnRepo         repository.InventoryTransactionRepository
 	locationRepo    repository.LocationRepository
-	addressSvc      PincodeResolver
+	addressSvc      AddressResolver
 }
 
 // NewInventoryFulfillmentHooks builds the fulfillment hook implementation.
@@ -47,7 +55,7 @@ func NewInventoryFulfillmentHooks(
 	reservationRepo repository.InventoryReservationRepository,
 	txnRepo repository.InventoryTransactionRepository,
 	locationRepo repository.LocationRepository,
-	addressSvc PincodeResolver,
+	addressSvc AddressResolver,
 ) *InventoryFulfillmentHooksImpl {
 	return &InventoryFulfillmentHooksImpl{
 		inventoryRepo:   inventoryRepo,
@@ -69,6 +77,34 @@ func (r *realAddressService) GetPincode(ctx context.Context, addressID uint, use
 		return "", err
 	}
 	return addr.ZipCode, nil
+}
+
+// GetAddressesByID maps the seller's address list by id, keeping only the
+// requested ids. Warehouse addresses are owned by the seller's user row, which
+// is why sellerID doubles as the address owner id here.
+func (r *realAddressService) GetAddressesByID(
+	ctx context.Context,
+	sellerID uint,
+	addressIDs []uint,
+) (map[uint]userModel.AddressResponse, error) {
+	result := make(map[uint]userModel.AddressResponse, len(addressIDs))
+	if len(addressIDs) == 0 {
+		return result, nil
+	}
+	wanted := make(map[uint]struct{}, len(addressIDs))
+	for _, id := range addressIDs {
+		wanted[id] = struct{}{}
+	}
+	addresses, err := r.svc.GetAddresses(ctx, sellerID)
+	if err != nil {
+		return nil, err
+	}
+	for _, addr := range addresses {
+		if _, ok := wanted[addr.ID]; ok {
+			result[addr.ID] = addr
+		}
+	}
+	return result, nil
 }
 
 // NewInventoryFulfillmentHooksWithUserService wires the production address
@@ -749,4 +785,64 @@ func (h *InventoryFulfillmentHooksImpl) inventoryByID(
 	}
 	inv := inventories[0]
 	return &inv, nil
+}
+
+// GetLocationSnapshots resolves warehouses with their postal addresses for
+// shipment display. Two queries regardless of how many ids arrive: the
+// seller-scoped location rows, then the seller's address list filtered down.
+// Unknown or foreign ids are absent from the map rather than an error — a
+// deleted warehouse must not break a shipment list.
+func (h *InventoryFulfillmentHooksImpl) GetLocationSnapshots(
+	ctx context.Context,
+	sellerID uint,
+	locationIDs []uint,
+) (map[uint]fulfillmentmodel.LocationSnapshotView, error) {
+	result := make(map[uint]fulfillmentmodel.LocationSnapshotView, len(locationIDs))
+	if len(locationIDs) == 0 {
+		return result, nil
+	}
+
+	locations, err := h.locationRepo.FindByIDs(ctx, locationIDs, sellerID)
+	if err != nil {
+		return nil, fmt.Errorf("fulfillment hooks load locations: %w", err)
+	}
+	if len(locations) == 0 {
+		return result, nil
+	}
+
+	addressIDs := make([]uint, 0, len(locations))
+	for _, loc := range locations {
+		if loc.AddressID != 0 {
+			addressIDs = append(addressIDs, loc.AddressID)
+		}
+	}
+	addresses, err := h.addressSvc.GetAddressesByID(ctx, sellerID, addressIDs)
+	if err != nil {
+		return nil, fmt.Errorf("fulfillment hooks load location addresses: %w", err)
+	}
+
+	for _, loc := range locations {
+		view := fulfillmentmodel.LocationSnapshotView{
+			ID:       loc.ID,
+			Name:     loc.Name,
+			Type:     string(loc.Type),
+			IsActive: loc.IsActive,
+		}
+		if addr, ok := addresses[loc.AddressID]; ok {
+			view.Address = fulfillmentmodel.FulfillmentAddressView{
+				ID:        addr.ID,
+				Type:      string(addr.Type),
+				Address:   addr.Address,
+				Landmark:  addr.Landmark,
+				City:      addr.City,
+				State:     addr.State,
+				ZipCode:   addr.ZipCode,
+				CountryID: addr.CountryID,
+				Latitude:  addr.Latitude,
+				Longitude: addr.Longitude,
+			}
+		}
+		result[loc.ID] = view
+	}
+	return result, nil
 }

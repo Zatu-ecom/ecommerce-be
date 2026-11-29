@@ -32,8 +32,17 @@ func IsInTransaction(ctx context.Context) bool {
 }
 
 // WithTransaction executes fn within a database transaction
-// The transaction is stored in context and can be retrieved via GetDBFromContext
+// The transaction is stored in context and can be retrieved via db.DB(ctx)
 // Supports nested calls - if already in a transaction, reuses the existing one
+//
+// Use this from services that own a unit of work AND from repositories that need
+// several statements to be atomic: it is safe in both cases, because an ambient
+// transaction is always reused rather than nested.
+//
+// Do NOT hand-roll *gorm.DB.Begin()/Commit()/Rollback(). DB(ctx) returns the
+// ambient transaction when one exists, and calling Begin() on that handle fails
+// with gorm.ErrInvalidTransaction because its ConnPool is already a *sql.Tx
+// rather than a begin-able pool.
 //
 // Example:
 //

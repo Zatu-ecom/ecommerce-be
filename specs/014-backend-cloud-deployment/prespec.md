@@ -57,7 +57,7 @@ The operator provisions a server-side `.env` (never committed) with production v
 
 **Acceptance Scenarios**:
 
-1. **Given** the secret checklist, **When** `.env` is written, **Then** `DB_PASSWORD`, `CACHE_PASSWORD`/`KV_PASSWORD`, `JWT_SECRET`, and `ENCRYPTION_KEY` (32-byte, freshly generated, e.g. `openssl rand -hex 32`) are all set and differ from dev values.
+1. **Given** the secret checklist, **When** `.env` is written, **Then** `DB_PASSWORD`, `CACHE_PASSWORD`/`KV_PASSWORD`, `JWT_SECRET`, and `ENCRYPTION_KEY` (exactly 32 characters, freshly generated, e.g. `openssl rand -hex 16`) are all set and differ from dev values.
 2. **Given** production, **When** the app boots, **Then** `APP_ENV=prod`, `GIN_MODE=release`, `PUBLIC_API_BASE_URL=https://<api-domain>` (no trailing path), `DB_SSLMODE=disable` (same-host Postgres over bridge network), and `MESSAGING_ENABLED=false`.
 3. **Given** the Micro fallback, **When** configured, **Then** `DB_HOST`/`KV_HOST`/`CACHE_HOST` point at the correct private IPs (or compose service names on single-host) and Redis caps are lowered (`CACHE_MAXMEMORY=64mb`, `KV_MAXMEMORY=128mb`).
 

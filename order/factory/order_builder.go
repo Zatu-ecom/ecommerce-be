@@ -14,8 +14,11 @@ import (
 )
 
 // BuildOrderFromCartSnapshot creates the root order entity from an enriched cart snapshot.
+// orderNumber is allocated by the caller from the seller's sequence inside the
+// creation transaction.
 func BuildOrderFromCartSnapshot(
 	userID, sellerID uint,
+	orderNumber string,
 	fulfillmentType entity.FulfillmentType,
 	status entity.OrderStatus,
 	now time.Time,
@@ -30,6 +33,7 @@ func BuildOrderFromCartSnapshot(
 	return mapper.BuildOrderEntity(
 		userID,
 		sellerID,
+		orderNumber,
 		fulfillmentType,
 		status,
 		metadata,

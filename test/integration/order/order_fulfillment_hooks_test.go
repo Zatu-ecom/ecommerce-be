@@ -80,6 +80,7 @@ func (s *stubCurrencyResolver) GetSellerDefaultCurrency(
 		CurrencyBase: userModel.CurrencyBase{Code: s.code},
 	}, nil
 }
+
 // against real order rows. Fixtures are inserted directly (hook methods have
 // no HTTP surface yet); observable order status is asserted via the repo,
 // mirroring what the customer GET would return.
@@ -186,9 +187,10 @@ func (s *OrderFulfillmentHooksSuite) TestGetOrderForFulfillment_UnpaidExposesCOD
 	require.Len(t, view.Items, 1)
 	require.Equal(t, 2, view.Items[0].Quantity)
 	require.NotNil(t, view.Items[0].VariantID)
-	require.NotZero(t, view.DeliveryAddressID)
-	require.Equal(t, "95112", view.DeliveryPincode)
-	require.False(t, view.DeliveryAddressUpdatedAt.IsZero())
+	require.NotNil(t, view.DeliveryAddress)
+	require.NotZero(t, view.DeliveryAddress.ID)
+	require.Equal(t, "95112", view.DeliveryAddress.ZipCode)
+	require.False(t, view.DeliveryAddress.UpdatedAt.IsZero())
 }
 
 // ─── GetOrderForFulfillment: paid order collects nothing ──────────────────────

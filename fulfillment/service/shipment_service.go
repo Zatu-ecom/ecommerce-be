@@ -8,7 +8,9 @@ import (
 	"time"
 
 	commonError "ecommerce-be/common/error"
+	"ecommerce-be/common/filegateway"
 	"ecommerce-be/common/log"
+	"ecommerce-be/common/sequence"
 	"ecommerce-be/fulfillment/entity"
 	fulfillmenterrors "ecommerce-be/fulfillment/error"
 	fulfillmentfactory "ecommerce-be/fulfillment/factory"
@@ -52,10 +54,14 @@ type ShipmentServiceImpl struct {
 	inventory    FulfillmentInventoryHooks
 	planner      ShipmentPlanner
 	rates        RateService
+	// fileGateway presigns snapshot image references for response display.
+	// Nil disables image enrichment (items keep the stripped snapshot path).
+	fileGateway filegateway.FileDisplayGateway
 }
 
 // NewShipmentService builds the draft + booking service. Planner and rates
-// attach later via setters to avoid build cycles.
+// attach later via setters to avoid build cycles; the file gateway attaches
+// via SetFileGateway for the same reason.
 func NewShipmentService(
 	shipmentRepo repository.ShipmentRepository,
 	itemRepo repository.ShipmentItemRepository,
@@ -74,6 +80,12 @@ func NewShipmentService(
 		couriers:     couriers,
 		inventory:    inventory,
 	}
+}
+
+// SetFileGateway wires presigned image resolution for shipment responses.
+// Safe to call with nil (disables image enrichment).
+func (s *ShipmentServiceImpl) SetFileGateway(gateway filegateway.FileDisplayGateway) {
+	s.fileGateway = gateway
 }
 
 // BookDraftOptions selects the courier for one booking. ProviderCode is
@@ -156,18 +168,25 @@ func (s *ShipmentServiceImpl) CreateDraft(
 					byItem[line.OrderItemID]-covered, line.OrderItemID)
 			}
 		}
+		seq, err := sequence.Next(lockCtx, sellerID, sequence.ScopeShipment, 1)
+		if err != nil {
+			return err
+		}
 		draft := &entity.FulfillmentShipment{
-			OrderID:                  req.OrderID,
-			SellerID:                 sellerID,
-			Status:                   entity.SHIPMENT_STATUS_DRAFT,
-			PickupLocationID:         &req.PickupLocationID,
-			DeliveryAddressID:        uintPtr(view.DeliveryAddressID),
-			DeliveryAddressRevisedAt: &view.DeliveryAddressUpdatedAt,
-			WeightGrams:              req.WeightGrams,
-			LengthCm:                 req.LengthCm,
-			BreadthCm:                req.BreadthCm,
-			HeightCm:                 req.HeightCm,
-			RawRef:                   map[string]any{},
+			ShipmentNumber:   sequence.Format("SHP", sellerID, seq),
+			OrderID:          req.OrderID,
+			SellerID:         sellerID,
+			Status:           entity.SHIPMENT_STATUS_DRAFT,
+			PickupLocationID: &req.PickupLocationID,
+			WeightGrams:      req.WeightGrams,
+			LengthCm:         req.LengthCm,
+			BreadthCm:        req.BreadthCm,
+			HeightCm:         req.HeightCm,
+			RawRef:           map[string]any{},
+		}
+		if view.DeliveryAddress != nil {
+			draft.DeliveryAddressID = uintPtr(view.DeliveryAddress.ID)
+			draft.DeliveryAddressRevisedAt = &view.DeliveryAddress.UpdatedAt
 		}
 		if strings.TrimSpace(idempotencyKey) != "" {
 			draft.IdempotencyKey = &idempotencyKey
@@ -378,27 +397,121 @@ func (s *ShipmentServiceImpl) ShipmentNDR(
 	return s.ndrRepo.FindOpenByShipment(ctx, id)
 }
 
-// MapShipments maps boxes to API responses, resolving display currency per
-// order (one order-hook read per distinct order, never per box).
+// MapShipments maps boxes to API responses. Every cross-module lookup is
+// page-scoped: one order-hook read per distinct order (currency, order number,
+// delivery address, line snapshots), two queries for all pickup warehouses,
+// and one batched file-presign call. Failures degrade to absent fields —
+// display data never fails a read.
 func (s *ShipmentServiceImpl) MapShipments(
 	ctx context.Context,
 	shipments []entity.FulfillmentShipment,
 ) ([]model.ShipmentResponse, error) {
-	currencyByOrder := map[uint]string{}
+	if len(shipments) == 0 {
+		return []model.ShipmentResponse{}, nil
+	}
+	sellerID := shipments[0].SellerID
+
+	viewsByOrder := map[uint]*model.FulfillmentOrderView{}
+	pickupIDs := make([]uint, 0, len(shipments))
+	seenPickup := map[uint]struct{}{}
+	var orderLines []model.FulfillmentOrderItemView
+
+	for i := range shipments {
+		shipment := &shipments[i]
+		if _, ok := viewsByOrder[shipment.OrderID]; !ok {
+			view, err := s.orderHooks.GetOrderForFulfillment(ctx, shipment.OrderID)
+			if err != nil {
+				log.ErrorWithContext(ctx, "map shipments: order view unresolved, display degrades", err)
+				view = nil
+			}
+			viewsByOrder[shipment.OrderID] = view
+		}
+		if pickup := derefUint(shipment.PickupLocationID); pickup != 0 {
+			if _, ok := seenPickup[pickup]; !ok {
+				seenPickup[pickup] = struct{}{}
+				pickupIDs = append(pickupIDs, pickup)
+			}
+		}
+		if view := viewsByOrder[shipment.OrderID]; view != nil {
+			orderLines = append(orderLines, view.Items...)
+		}
+	}
+
+	pickups, err := s.inventory.GetLocationSnapshots(ctx, sellerID, pickupIDs)
+	if err != nil {
+		log.ErrorWithContext(ctx, "map shipments: pickup locations unresolved, display degrades", err)
+		pickups = nil
+	}
+	media := resolveSnapshotMedia(ctx, s.fileGateway, sellerID, snapshotFileIDs(orderLines))
+
 	responses := make([]model.ShipmentResponse, 0, len(shipments))
 	for i := range shipments {
 		shipment := &shipments[i]
-		code, ok := currencyByOrder[shipment.OrderID]
-		if !ok {
-			code = "INR"
-			if view, err := s.orderHooks.GetOrderForFulfillment(ctx, shipment.OrderID); err == nil && view.CurrencyCode != "" {
-				code = view.CurrencyCode
+		responseCtx := model.ShipmentResponseContext{CurrencyCode: "INR", Media: media}
+		if view := viewsByOrder[shipment.OrderID]; view != nil {
+			if view.CurrencyCode != "" {
+				responseCtx.CurrencyCode = view.CurrencyCode
 			}
-			currencyByOrder[shipment.OrderID] = code
+			responseCtx.OrderNumber = view.OrderNumber
+			responseCtx.DeliveryAddress = view.DeliveryAddress
+			responseCtx.OrderItems = make(map[uint]model.FulfillmentOrderItemView, len(view.Items))
+			for _, line := range view.Items {
+				responseCtx.OrderItems[line.OrderItemID] = line
+			}
 		}
-		responses = append(responses, model.ToShipmentResponse(shipment, shipment.Items, code))
+		if pickup := derefUint(shipment.PickupLocationID); pickup != 0 {
+			if snapshot, ok := pickups[pickup]; ok {
+				loc := snapshot
+				responseCtx.PickupLocation = &loc
+			}
+		}
+		responses = append(responses, model.ToShipmentResponse(shipment, shipment.Items, responseCtx))
 	}
 	return responses, nil
+}
+
+// resolveSnapshotMedia presigns a page's worth of snapshot image references.
+// Shared by the shipment and tracking read paths; nil gateway or an error
+// returns nil so callers degrade to the stripped snapshot path.
+func resolveSnapshotMedia(
+	ctx context.Context,
+	gateway filegateway.FileDisplayGateway,
+	sellerID uint,
+	fileIDs []string,
+) map[string]*filegateway.FileAssetResponse {
+	if gateway == nil || len(fileIDs) == 0 {
+		return nil
+	}
+	info, err := gateway.GetFilesWithURLs(ctx, fileIDs, &sellerID)
+	if err != nil {
+		log.ErrorWithContext(ctx, "map shipments: media unresolved, display degrades", err)
+		return nil
+	}
+	resolved := make(map[string]*filegateway.FileAssetResponse, len(info))
+	for fileID, display := range info {
+		if asset := filegateway.ToFileAssetResponse(display); asset != nil {
+			resolved[fileID] = asset
+		}
+	}
+	return resolved
+}
+
+// snapshotFileIDs collects the distinct image file references in a set of
+// order lines, preserving nothing but uniqueness (the gateway is keyed).
+func snapshotFileIDs(items []model.FulfillmentOrderItemView) []string {
+	seen := make(map[string]struct{}, len(items))
+	ids := make([]string, 0, len(items))
+	for _, line := range items {
+		if line.ImageFileID == nil || *line.ImageFileID == "" {
+			continue
+		}
+		if _, ok := seen[*line.ImageFileID]; ok {
+			continue
+		}
+		seen[*line.ImageFileID] = struct{}{}
+		ids = append(ids, *line.ImageFileID)
+	}
+	return ids
 }
 
 // MapShipment maps one box (detail paths resolve items via the repository).
@@ -533,11 +646,12 @@ func (s *ShipmentServiceImpl) bookInputs(
 }
 
 // addrChanged reports whether the delivery address moved since planning.
+// A vanished address counts as changed so the caller refuses the booking.
 func addrChanged(view *model.FulfillmentOrderView, draft *entity.FulfillmentShipment) bool {
-	if draft.DeliveryAddressRevisedAt == nil {
+	if draft.DeliveryAddressRevisedAt == nil || view.DeliveryAddress == nil {
 		return true
 	}
-	return view.DeliveryAddressUpdatedAt.After(*draft.DeliveryAddressRevisedAt)
+	return view.DeliveryAddress.UpdatedAt.After(*draft.DeliveryAddressRevisedAt)
 }
 
 // adoptDraftLines verifies the order's holds still cover the draft (adopt,
@@ -645,12 +759,14 @@ func bookAdapterInput(
 		HeightCm:         draft.HeightCm,
 		RecipientName:    view.RecipientName,
 		RecipientPhone:   view.RecipientPhone,
-		Street:           view.DeliveryStreet,
-		City:             view.DeliveryCity,
-		State:            view.DeliveryState,
-		Pincode:          view.DeliveryPincode,
 		CodCents:         draft.CodCents,
 		CurrencyCode:     view.CurrencyCode,
+	}
+	if view.DeliveryAddress != nil {
+		in.Street = view.DeliveryAddress.Address
+		in.City = view.DeliveryAddress.City
+		in.State = view.DeliveryAddress.State
+		in.Pincode = view.DeliveryAddress.ZipCode
 	}
 	if opts.PickupAt != nil {
 		in.PickupAt = opts.PickupAt
@@ -848,8 +964,12 @@ func (s *ShipmentServiceImpl) ConfirmAddress(
 	if err != nil {
 		return nil, err
 	}
+	if view.DeliveryAddress == nil {
+		return nil, fulfillmenterrors.ErrorFulfillmentInvalidState.WithMessagef(
+			"order has no delivery address")
+	}
 	if shipment.DeliveryAddressRevisedAt != nil &&
-		!view.DeliveryAddressUpdatedAt.After(*shipment.DeliveryAddressRevisedAt) {
+		!view.DeliveryAddress.UpdatedAt.After(*shipment.DeliveryAddressRevisedAt) {
 		return shipment, nil
 	}
 	if s.rates != nil {
@@ -859,12 +979,12 @@ func (s *ShipmentServiceImpl) ConfirmAddress(
 			}
 		}
 	}
-	now := view.DeliveryAddressUpdatedAt
+	now := view.DeliveryAddress.UpdatedAt
 	// Guarded write: only move when still a draft (concurrent BookDraft must
 	// win; overwriting a booked box address would split courier vs local).
 	moved, err := s.shipmentRepo.UpdateStatusIfCurrent(ctx, id, sellerID,
 		entity.SHIPMENT_STATUS_DRAFT, entity.SHIPMENT_STATUS_DRAFT, map[string]any{
-			"delivery_address_id":         view.DeliveryAddressID,
+			"delivery_address_id":         view.DeliveryAddress.ID,
 			"delivery_address_revised_at": now,
 		})
 	if err != nil {
@@ -1236,7 +1356,12 @@ func (s *ShipmentServiceImpl) RequestReturn(
 					"return quantity exceeds the original box")
 			}
 		}
+		seq, err := sequence.Next(lockCtx, sellerID, sequence.ScopeShipment, 1)
+		if err != nil {
+			return err
+		}
 		draft := &entity.FulfillmentShipment{
+			ShipmentNumber:     sequence.Format("SHP", sellerID, seq),
 			OrderID:            original.OrderID,
 			SellerID:           sellerID,
 			Status:             entity.SHIPMENT_STATUS_DRAFT,
